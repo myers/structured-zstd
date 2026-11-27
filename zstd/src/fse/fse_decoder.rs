@@ -305,6 +305,31 @@ pub type FSETable = FSETableImpl<Entry, 64>;
 pub type SeqFSETable = FSETableImpl<SeqSymbol, 512>;
 
 impl<E: FseEntry, const CAP: usize> FSETableImpl<E, CAP> {
+    /// Initialise an empty table in place at `this`, as [`Self::new`] would,
+    /// without building it on the stack first.
+    ///
+    /// `new` returns the whole `CAP`-entry table by value, and a caller that
+    /// moves it into a `Box` gets a stack copy of it in a `panic = "abort"`
+    /// build. This writes only the scalar and `Vec` fields; `decode` is
+    /// `MaybeUninit` and needs no write (see the field doc).
+    ///
+    /// # Safety
+    ///
+    /// `this` must be valid for writes and aligned for `Self`. Any value
+    /// already there is overwritten without being dropped.
+    pub(crate) unsafe fn init_in_place(this: *mut Self, max_symbol: u8) {
+        // SAFETY: the caller guarantees `this` is valid and aligned, so each
+        // field place is too. `decode` is left as is: every bit pattern is a
+        // valid `[MaybeUninit<E>; CAP]`.
+        unsafe {
+            (&raw mut (*this).max_symbol).write(max_symbol);
+            (&raw mut (*this).symbol_probabilities).write(Vec::new());
+            (&raw mut (*this).symbol_spread_buffer).write(Vec::new());
+            (&raw mut (*this).decode_len).write(0);
+            (&raw mut (*this).accuracy_log).write(0);
+        }
+    }
+
     /// Initialize a new empty Finite State Entropy decoding table.
     pub fn new(max_symbol: u8) -> Self {
         FSETableImpl {

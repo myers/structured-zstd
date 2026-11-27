@@ -148,16 +148,7 @@ impl<B: BufferBackend> DecoderScratch<B> {
                 table: HuffmanTable::new(),
                 table_source: TableSource::Local,
             },
-            fse: Box::new(FSEScratch {
-                offsets: AlignedFSETable::new(MAX_OFFSET_CODE),
-                literal_lengths: AlignedFSETable::new(MAX_LITERAL_LENGTH_CODE),
-                match_lengths: AlignedFSETable::new(MAX_MATCH_LENGTH_CODE),
-                offsets_long_share: 0,
-                ddict_is_cold: false,
-                ll_source: SeqTableSource::Local,
-                of_source: SeqTableSource::Local,
-                ml_source: SeqTableSource::Local,
-            }),
+            fse: FSEScratch::new_boxed(),
             buffer: DecodeBuffer::new(window_size),
             offset_hist: [1, 4, 8],
 
@@ -485,6 +476,35 @@ impl FSEScratch {
         self.offsets.heap_bytes()
             + self.literal_lengths.heap_bytes()
             + self.match_lengths.heap_bytes()
+    }
+
+    /// A fresh scratch, built in its `Box` rather than moved into one.
+    ///
+    /// `Box::new(FSEScratch::new())` builds the ~12.8 KiB value on the stack
+    /// and copies it to the heap. A `panic = "abort"` build (every `*-none`
+    /// kernel target) keeps that copy: on aarch64, whose tables are 128-byte
+    /// aligned, it made `DecoderScratch::new` a 16 448 B frame, over half of
+    /// a 32 KiB kernel task stack. Writing each field into the allocation
+    /// leaves no table on the stack.
+    pub fn new_boxed() -> Box<FSEScratch> {
+        let mut boxed = Box::<FSEScratch>::new_uninit();
+        let this = boxed.as_mut_ptr();
+        // SAFETY: `this` points into a live allocation sized and aligned for
+        // `FSEScratch`, so every field place below is valid and aligned for
+        // writes. Every field is written exactly once before `assume_init`,
+        // with the value `Self::new` gives it (`AlignedFSETable` is a
+        // `repr(align)` newtype over the `SeqFSETable` its `.0` names).
+        unsafe {
+            SeqFSETable::init_in_place(&raw mut (*this).offsets.0, MAX_OFFSET_CODE);
+            SeqFSETable::init_in_place(&raw mut (*this).literal_lengths.0, MAX_LITERAL_LENGTH_CODE);
+            SeqFSETable::init_in_place(&raw mut (*this).match_lengths.0, MAX_MATCH_LENGTH_CODE);
+            (&raw mut (*this).offsets_long_share).write(0);
+            (&raw mut (*this).ddict_is_cold).write(false);
+            (&raw mut (*this).ll_source).write(SeqTableSource::Local);
+            (&raw mut (*this).of_source).write(SeqTableSource::Local);
+            (&raw mut (*this).ml_source).write(SeqTableSource::Local);
+            boxed.assume_init()
+        }
     }
 
     pub fn new() -> FSEScratch {

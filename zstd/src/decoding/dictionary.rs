@@ -106,7 +106,7 @@ impl Dictionary {
 
         Ok(Dictionary {
             id,
-            fse: Box::new(FSEScratch::new()),
+            fse: FSEScratch::new_boxed(),
             huf: HuffmanScratch::new(),
             dict_content,
             offset_hist: [1, 4, 8],
@@ -139,7 +139,7 @@ impl Dictionary {
             // caller asking for a dictionary that cannot exist.
             Ok(Dictionary {
                 id: 0,
-                fse: Box::new(FSEScratch::new()),
+                fse: FSEScratch::new_boxed(),
                 huf: HuffmanScratch::new(),
                 dict_content: Vec::new(),
                 offset_hist: [1, 4, 8],
@@ -194,7 +194,7 @@ impl Dictionary {
 
         let mut new_dict = Dictionary {
             id: 0,
-            fse: Box::new(FSEScratch::new()),
+            fse: FSEScratch::new_boxed(),
             huf: HuffmanScratch::new(),
             dict_content: Vec::new(),
             offset_hist: [1, 4, 8],
