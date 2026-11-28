@@ -718,10 +718,10 @@ pub(crate) fn raw_skip_worth_asking(
     tables_on_fresh_pages: bool,
     block_len: usize,
 ) -> bool {
-    !(!cfg!(target_env = "musl")
-        && literals_stored_raw
-        && !tables_on_fresh_pages
-        && SEARCH_INSTEAD_OF_CLASSIFIER.contains(&block_len))
+    cfg!(target_env = "musl")
+        || !literals_stored_raw
+        || tables_on_fresh_pages
+        || !SEARCH_INSTEAD_OF_CLASSIFIER.contains(&block_len)
 }
 
 pub(crate) const RAW_FAST_PATH_MIN_BLOCK_LEN: usize = 512;

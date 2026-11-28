@@ -398,7 +398,7 @@ impl Workspace {
         // been written yet, so a table of zeros is already in place. Leaving
         // it unwritten keeps its pages demand-zero: a large table a small
         // frame barely touches faults in only the pages it indexes.
-        if !kept && !(self.zeroed && empty.is_zero()) {
+        if !(kept || self.zeroed && empty.is_zero()) {
             region.fill(empty);
         }
         (region, kept)
