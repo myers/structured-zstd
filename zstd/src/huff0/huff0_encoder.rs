@@ -349,7 +349,28 @@ impl<V: AsMut<Vec<u8>>> HuffmanEncoder<'_, '_, V> {
     }
 
     /// Write the table's description alone, ending on a byte boundary.
+    ///
+    /// For a caller with no weight scratch to lend; it takes a table for the
+    /// FSE weight encode from the heap. [`Self::write_table_with`] is the form
+    /// the block emitter uses.
     pub(crate) fn write_table(&mut self) {
+        self.write_table_using(None);
+    }
+
+    /// [`Self::write_table`], building the weight description's FSE table in
+    /// `fse_table`, the caller's scratch, as upstream's `HUF_writeCTable_wksp`
+    /// builds it in the workspace it is handed.
+    ///
+    /// The table used to be a local `FSETable::blank()`: ~13 KiB built on the
+    /// stack, which with its copy made this a 21 896 B frame in the Asterinas
+    /// release kernel, called from `compress_literals`' own 23 752 B frame.
+    pub(crate) fn write_table_with(&mut self, fse_table: &mut fse_encoder::FSETable) {
+        self.write_table_using(Some(fse_table));
+    }
+
+    /// The body of both writers. Without a scratch table one is allocated, and
+    /// only on the path that runs the FSE encode.
+    fn write_table_using(&mut self, fse_table: Option<&mut fse_encoder::FSETable>) {
         #[cfg(feature = "std")]
         {
             // Cached path: the size query that precedes every emit has already
@@ -382,8 +403,7 @@ impl<V: AsMut<Vec<u8>>> HuffmanEncoder<'_, '_, V> {
             let weights = self.weights_into(&mut buf);
             let weights = &weights[..weights.len() - 1];
             let mut encoded = Vec::new();
-            let mut fse_table = fse_encoder::FSETable::blank();
-            if Self::encode_weight_description_into(weights, &mut encoded, &mut fse_table) {
+            if Self::encode_weight_description_with(weights, &mut encoded, fse_table) {
                 self.writer.write_bits(encoded.len() as u8, 8);
                 self.writer.append_bytes(&encoded);
             } else {
@@ -399,13 +419,29 @@ impl<V: AsMut<Vec<u8>>> HuffmanEncoder<'_, '_, V> {
             let len = weights.len();
             let weights = &buf[..len - 1];
             let mut encoded = Vec::new();
-            let mut fse_table = fse_encoder::FSETable::blank();
-            if Self::encode_weight_description_into(weights, &mut encoded, &mut fse_table) {
+            if Self::encode_weight_description_with(weights, &mut encoded, fse_table) {
                 self.writer.write_bits(encoded.len() as u8, 8);
                 self.writer.append_bytes(&encoded);
             } else {
                 Self::write_raw_weight_description(self.writer, weights);
             }
+        }
+    }
+
+    /// [`Self::encode_weight_description_into`] in `fse_table`, or in a table
+    /// taken from the heap for this call when the caller lent none.
+    fn encode_weight_description_with(
+        weights: &[u8],
+        encoded: &mut Vec<u8>,
+        fse_table: Option<&mut fse_encoder::FSETable>,
+    ) -> bool {
+        match fse_table {
+            Some(table) => Self::encode_weight_description_into(weights, encoded, table),
+            None => Self::encode_weight_description_into(
+                weights,
+                encoded,
+                &mut fse_encoder::FSETable::blank_boxed(),
+            ),
         }
     }
 
@@ -1671,7 +1707,7 @@ impl WeightScratch {
     /// The storage a weight description builds its FSE table in.
     pub(crate) fn weight_fse_table(&mut self) -> &mut fse_encoder::FSETable {
         self.weight_fse_table
-            .get_or_insert_with(|| Box::new(fse_encoder::FSETable::blank()))
+            .get_or_insert_with(fse_encoder::FSETable::blank_boxed)
     }
 }
 

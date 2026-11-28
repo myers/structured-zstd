@@ -6,7 +6,9 @@ use crate::{
     bit_io::BitWriter,
     blocks::block::BlockType,
     encoding::block_header::BlockHeader,
-    encoding::frame_compressor::{CompressState, FseTables, PreviousFseTable, SharedFseTable},
+    encoding::frame_compressor::{
+        CompressState, FseTables, PreviousFseTable, SharedFseTable, new_blank_shared_table,
+    },
     encoding::workspace::{RegionVec, Workspace, region_bytes},
     encoding::{Matcher, Sequence},
     fse::fse_encoder::{
@@ -2549,18 +2551,21 @@ fn previous_table<'a>(
 /// and one of those can end up parked here; a shared handle cannot be written
 /// under its other holder, so the slot takes a fresh one and leaves it alone.
 fn build_into_slot(slot: &mut Option<SharedFseTable>, build: impl FnOnce(&mut FSETable)) {
-    // Reuse the handle parked here when nothing else holds it. Otherwise build
-    // the table on the stack and move it into a handle, which is what the
-    // allocate-per-block path did: taking a handle to a zeroed table and then
-    // filling it writes every page twice and, on a compressor that does not
-    // outlive its frame, faults them all in.
+    // Reuse the handle parked here when nothing else holds it. Otherwise take
+    // a fresh blank handle and build into it. Building on the stack and moving
+    // the table into a handle put a blank table and its copy in this frame:
+    // inlined into `choose_table_from_counts`, that was 32 920 B in a
+    // `panic = "abort"` kernel build, the whole of a 32 KiB task stack.
     if let Some(dest) = slot.as_mut().and_then(SharedFseTable::get_mut) {
         build(dest);
         return;
     }
-    let mut built = FSETable::blank();
-    build(&mut built);
-    *slot = Some(SharedFseTable::new(built));
+    let mut handle = new_blank_shared_table();
+    match SharedFseTable::get_mut(&mut handle) {
+        Some(dest) => build(dest),
+        None => unreachable!("a new handle is unique"),
+    }
+    *slot = Some(handle);
 }
 
 /// The table an axis just built, for the mode to borrow.
@@ -3392,10 +3397,16 @@ fn compress_literals(
     writer.write_bits(0u32, size_bits);
     let index_before = writer.index();
     let mut encoder = huff0_encoder::HuffmanEncoder::new(encoder_table, writer);
+    // The description goes first either way (`encode` / `encode4x` with their
+    // table flag write it before any stream); written here so its FSE encode
+    // builds in the scratch table rather than one of its own.
+    if new_table {
+        encoder.write_table_with(weight_scratch.weight_fse_table());
+    }
     if size_format == 0 {
-        encoder.encode(literals, new_table)
+        encoder.encode(literals, false)
     } else {
-        encoder.encode4x(literals, new_table)
+        encoder.encode4x(literals, false)
     };
     let encoded_len = (writer.index() - index_before) / 8;
     writer.change_bits(size_index, encoded_len as u64, size_bits);

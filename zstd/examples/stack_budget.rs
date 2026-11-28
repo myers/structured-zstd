@@ -1,4 +1,5 @@
-//! Decodes on a thread whose stack is the budget a kernel task gets.
+//! Encodes and decodes on a thread whose stack is the budget a kernel task
+//! gets.
 //!
 //! `cargo test` always builds with `panic = "unwind"`, and under unwind LLVM
 //! elides a copy of the frame state that a `panic = "abort"` build (every
@@ -16,7 +17,7 @@
 
 use std::io::Read;
 use structured_zstd::decoding::{FrameDecoder, StreamingDecoder};
-use structured_zstd::encoding::{CompressionLevel, compress_to_vec};
+use structured_zstd::encoding::{CompressionLevel, FrameCompressor, compress_to_vec};
 
 /// The task stack the decoder must fit in, including the caller's frames.
 const DEFAULT_BUDGET_KIB: usize = 32;
@@ -56,6 +57,29 @@ fn main() {
 
     let data = mixed_input();
     let frame = compress_to_vec(data.as_slice(), CompressionLevel::Default);
+
+    // The encoder as a kernel filesystem drives it: one boxed compressor per
+    // record (ZFS's largest default recordsize is 128 KiB), magicless, no
+    // checksum, no content size, across fast, default and high levels.
+    let d = data.clone();
+    on_budget(
+        kib,
+        "FrameCompressor::compress_independent_frame",
+        move || {
+            for level in [-5, 1, 3, 9, 19] {
+                for record in d.chunks(128 * 1024) {
+                    let mut cctx = Box::new(FrameCompressor::<&[u8]>::new(
+                        CompressionLevel::from_level(level),
+                    ));
+                    cctx.set_magicless(true);
+                    cctx.set_content_checksum(false);
+                    cctx.set_content_size_flag(false);
+                    let frame = cctx.compress_independent_frame(record);
+                    assert!(!frame.is_empty());
+                }
+            }
+        },
+    );
 
     let (d, f) = (data.clone(), frame.clone());
     on_budget(kib, "FrameDecoder::decode_all", move || {

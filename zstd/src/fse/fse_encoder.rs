@@ -198,6 +198,52 @@ impl FSETable {
         }
     }
 
+    /// Write [`Self::blank`]'s value at `this` without building it on the
+    /// stack first.
+    ///
+    /// The table is ~13 KiB of inline arrays, so `Box::new(FSETable::blank())`
+    /// (or `Arc::new`) builds it in the caller's frame and copies it out. A
+    /// `panic = "abort"` build (every `*-none` kernel target) keeps that copy:
+    /// the Asterinas release kernel measured `choose_table_from_counts` at a
+    /// 32 920 B frame and four other encoder functions at ~21.6 KiB, each a
+    /// blank table plus its move, on a 32 KiB task stack.
+    ///
+    /// # Safety
+    ///
+    /// `this` must be valid for writes and aligned for `Self`. Any value
+    /// already there is overwritten without being dropped.
+    pub(crate) unsafe fn init_blank_in_place(this: *mut Self) {
+        // SAFETY: the caller guarantees `this` is valid and aligned, so every
+        // field place, and every element of the two arrays, is too. Each field
+        // gets exactly the value `blank` gives it.
+        unsafe {
+            let states = (&raw mut (*this).states).cast::<SymbolStates>();
+            for i in 0..256 {
+                states.add(i).write(SymbolStates::default());
+            }
+            (&raw mut (*this).table_size).write(0);
+            (&raw mut (*this).state_table_flat)
+                .cast::<u16>()
+                .write_bytes(0, MAX_FSE_TABLE_SIZE);
+            let symbol_tt = (&raw mut (*this).symbol_tt).cast::<SymbolTT>();
+            for i in 0..256 {
+                symbol_tt.add(i).write(SymbolTT::default());
+            }
+            (&raw mut (*this).live_symbols).write(0);
+        }
+    }
+
+    /// [`Self::blank`] in its own `Box`, built there rather than moved in.
+    pub(crate) fn blank_boxed() -> alloc::boxed::Box<Self> {
+        let mut boxed = alloc::boxed::Box::<Self>::new_uninit();
+        // SAFETY: the allocation is sized and aligned for `Self`, and
+        // `init_blank_in_place` writes every field before `assume_init`.
+        unsafe {
+            Self::init_blank_in_place(boxed.as_mut_ptr());
+            boxed.assume_init()
+        }
+    }
+
     /// Heap bytes this table holds beyond its inline struct: none. Every array
     /// it carries — `states`, `symbol_tt` and the flat state-transition table —
     /// is fixed-size and inline, so the owner's `size_of` accounts for all of
@@ -1188,6 +1234,15 @@ const OF_DIST: &[i32] = &[
 // on the cache-less path. Both types `Deref` to `FSETable` so
 // downstream consumers in `encoding/blocks/compressed.rs` and
 // `encoding/frame_compressor.rs` borrow through `&` uniformly.
+/// [`build_table_from_probabilities`] built in its `Box`. Boxing the returned
+/// value instead puts the table and its move on the caller's stack, which made
+/// `get_or_init_cached_table` a 21 576 B frame in a `panic = "abort"` kernel.
+fn build_boxed_table(probs: &[i32], acc_log: u8) -> alloc::boxed::Box<FSETable> {
+    let mut table = FSETable::blank_boxed();
+    build_table_from_probabilities_into(probs, acc_log, &mut table);
+    table
+}
+
 #[cfg(target_has_atomic = "ptr")]
 fn get_or_init_cached_table(
     cache: &core::sync::atomic::AtomicPtr<FSETable>,
@@ -1208,8 +1263,7 @@ fn get_or_init_cached_table(
         return unsafe { &*cur };
     }
 
-    let built = alloc::boxed::Box::new(build_table_from_probabilities(probs, acc_log));
-    let raw = alloc::boxed::Box::into_raw(built);
+    let raw = alloc::boxed::Box::into_raw(build_boxed_table(probs, acc_log));
     // `AcqRel` on success rather than the minimal `Release`: the
     // success path doesn't actually need Acquire (no prior loads to
     // synchronise with at the publication point), but matching the
@@ -1255,7 +1309,7 @@ fn get_or_init_cached_table(
 /// `FrameCompressor::new` calls.
 #[cfg(all(not(target_has_atomic = "ptr"), not(feature = "critical-section")))]
 fn build_owned_table(probs: &[i32], acc_log: u8) -> alloc::boxed::Box<FSETable> {
-    alloc::boxed::Box::new(build_table_from_probabilities(probs, acc_log))
+    build_boxed_table(probs, acc_log)
 }
 
 /// No-atomic + `critical-section` feature: cached `static mut` slot
@@ -1286,8 +1340,7 @@ fn get_or_init_cached_table_cs(
             // below, `Box::leak`'d → valid for `'static`.
             return unsafe { &**slot };
         }
-        let built = alloc::boxed::Box::new(build_table_from_probabilities(probs, acc_log));
-        *slot = alloc::boxed::Box::into_raw(built);
+        *slot = alloc::boxed::Box::into_raw(build_boxed_table(probs, acc_log));
         // SAFETY: just assigned a leaked pointer.
         unsafe { &**slot }
     })

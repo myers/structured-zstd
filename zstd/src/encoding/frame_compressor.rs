@@ -439,6 +439,32 @@ pub(crate) type SharedFseTable = alloc::sync::Arc<FSETable>;
 #[cfg(not(target_has_atomic = "ptr"))]
 pub(crate) type SharedFseTable = alloc::rc::Rc<FSETable>;
 
+/// A blank [`SharedFseTable`], written in its allocation.
+///
+/// `SharedFseTable::new(FSETable::blank())` builds the ~13 KiB table on the
+/// stack and copies it in; a `panic = "abort"` build keeps both, which is what
+/// made `choose_table_from_counts` a 32 920 B frame in the Asterinas release
+/// kernel, a whole 32 KiB task stack.
+pub(crate) fn new_blank_shared_table() -> SharedFseTable {
+    let mut uninit = SharedFseTable::new_uninit();
+    // A fresh handle has no other owner.
+    let place = match SharedFseTableUninit::get_mut(&mut uninit) {
+        Some(place) => place.as_mut_ptr(),
+        None => unreachable!("a new handle is unique"),
+    };
+    // SAFETY: `place` is the handle's own allocation, sized and aligned for
+    // `FSETable`, and `init_blank_in_place` writes every field before
+    // `assume_init`.
+    unsafe {
+        FSETable::init_blank_in_place(place);
+        uninit.assume_init()
+    }
+}
+#[cfg(target_has_atomic = "ptr")]
+type SharedFseTableUninit = alloc::sync::Arc<core::mem::MaybeUninit<FSETable>>;
+#[cfg(not(target_has_atomic = "ptr"))]
+type SharedFseTableUninit = alloc::rc::Rc<core::mem::MaybeUninit<FSETable>>;
+
 /// Bytes a [`SharedFseTable`] allocation carries in FRONT of the table: the two
 /// reference counts, then whatever padding the table's alignment adds. One
 /// allocation holds both, so a caller sizing a context is told about the whole
